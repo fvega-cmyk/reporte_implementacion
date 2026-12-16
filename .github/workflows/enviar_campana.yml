@@ -1,0 +1,58 @@
+name: Enviar reporte de campaña (botón AppSheet)
+
+# Lo dispara el botón "Enviar reporte ahora" de la app CD Sell Out (AppSheet).
+# AppSheet llama a la API de GitHub (repository_dispatch) con el nombre de la
+# campaña y el cliente. Manda el correo INTERNO de esa sola campaña, a los
+# mismos destinatarios que el correo diario (fijos + los del cliente).
+#
+# Payload esperado:
+#   {"event_type": "enviar_campana",
+#    "client_payload": {"campana": "IMPLEMENTACION AXE ALVI", "cliente": "Unilever"}}
+
+on:
+  repository_dispatch:
+    types: [enviar_campana]
+
+# Si alguien aprieta el botón varias veces seguidas, se envía una sola vez.
+concurrency:
+  group: enviar-campana-${{ github.event.client_payload.campana }}
+  cancel-in-progress: true
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Generar y enviar el reporte de la campaña
+        shell: bash
+        env:
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          DRIVE_CARPETA_REPORTES_ID: ${{ secrets.DRIVE_CARPETA_REPORTES_ID }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASS: ${{ secrets.GMAIL_APP_PASS }}
+          IN_CAMPANA: ${{ github.event.client_payload.campana }}
+          IN_CLIENTE: ${{ github.event.client_payload.cliente }}
+        run: |
+          set -euo pipefail
+          if [ -z "${IN_CAMPANA:-}" ]; then
+            echo "::error::Falta 'campana' en el payload."
+            exit 1
+          fi
+          ARGS=(--enviar --campana "$IN_CAMPANA")
+          if [ -n "${IN_CLIENTE:-}" ]; then
+            ARGS+=(--cliente "$IN_CLIENTE")
+          fi
+          echo "Ejecutando: python src/main.py ${ARGS[*]}"
+          python src/main.py "${ARGS[@]}"
