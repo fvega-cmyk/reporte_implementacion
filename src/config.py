@@ -91,6 +91,23 @@ PROCESOS_CANCELADO = {"cancelado", "cancelada", "anulado", "anulada"}
 #   alcanza para que la campaña SÍ se notifique.
 CANCELADAS_IGNORAR_VACIOS = False
 
+# ============================================================
+# CAMPAÑAS TERMINADAS CON SALAS PENDIENTES
+# ============================================================
+# Una campaña cuya FECHA DE TERMINO ya pasó, pero que todavía tiene salas
+# pendientes, se sigue incluyendo en el correo diario (y en el botón
+# "Enviar reporte ahora") durante DIAS_GRACIA_PENDIENTES días más.
+# Así no se corta el reporte cuando la campaña se atrasa en terreno
+# (caso AXE ALVI y Kraft, diciembre 2026).
+#   - Pendiente = PROCESO en PROCESOS_PENDIENTES (normalizado, sin tildes).
+#   - Pasado el plazo, se deja de enviar aunque queden pendientes.
+#   - Poner DIAS_GRACIA_PENDIENTES = 0 para desactivar.
+DIAS_GRACIA_PENDIENTES = 10
+PROCESOS_PENDIENTES = {
+    "en proceso", "entregado pdv", "pendiente",
+    "reagenda", "reagendado", "reagendada",
+}
+
 CARPETA_REPORTES = "Reportes Diarios"
 CARPETA_PADRE = "Control Interno"
 CARPETA_FOTOS_RAIZ = "Fotos Implementación"

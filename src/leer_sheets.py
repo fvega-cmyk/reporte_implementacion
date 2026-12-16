@@ -23,7 +23,9 @@ from google_clients import get_gspread
 from config import (
     SHEET_ID, HOJA_DATOS, IDX,
     PROCESOS_CANCELADO, CANCELADAS_IGNORAR_VACIOS,
+    DIAS_GRACIA_PENDIENTES, PROCESOS_PENDIENTES,
 )
+from datetime import timedelta
 from utils import normalizar, parse_fecha
 from columnas import sincronizar_idx
 
@@ -101,6 +103,44 @@ def filtrar_activas(filas, desde, hasta=None):
             activas.append(row)
 
     return activas
+
+
+def terminadas_con_pendientes(filas, hoy, dias_gracia=DIAS_GRACIA_PENDIENTES):
+    """
+    Campañas de implementación que YA terminaron (FECHA DE TERMINO < hoy),
+    hace como máximo `dias_gracia` días, y que todavía tienen al menos una
+    sala pendiente (PROCESO en PROCESOS_PENDIENTES).
+
+    Devuelve (filas, resumen):
+      - filas: TODAS las filas de esas campañas (no solo las pendientes),
+        para que el reporte muestre la campaña completa.
+      - resumen: {campaña: (fecha_termino, n_pendientes)} para el log.
+    """
+    if not dias_gracia or dias_gracia <= 0:
+        return [], {}
+
+    limite = hoy - timedelta(days=dias_gracia)
+    por_campana = defaultdict(list)
+    for row in filas:
+        row = _rellenar(row)
+        if normalizar(row[IDX["ACTIVIDAD"]]) != "implementacion":
+            continue
+        ter = parse_fecha(row[IDX["FECHA_TERMINO"]])
+        if not ter or not (limite <= ter < hoy):
+            continue
+        campana = (row[IDX["CAMPANA"]] or "SIN CAMPAÑA").strip()
+        por_campana[campana].append((row, ter))
+
+    filas_out, resumen = [], {}
+    for campana, items in por_campana.items():
+        pendientes = sum(
+            1 for row, _ in items
+            if normalizar(row[IDX["PROCESO"]]) in PROCESOS_PENDIENTES
+        )
+        if pendientes:
+            filas_out.extend(row for row, _ in items)
+            resumen[campana] = (max(t for _, t in items), pendientes)
+    return filas_out, resumen
 
 
 # ============================================================
@@ -236,6 +276,20 @@ def cargar_datos(desde=None, hasta=None, excluir_canceladas=False,
     headers, filas = leer_actividades()
     activas = filtrar_activas(filas, desde, hasta)
     print(f"Filas activas: {len(activas)}")
+
+    # Solo en modo "un día" (actualizador, correo diario y botón):
+    # sumar campañas recién terminadas que aún tienen salas pendientes.
+    if desde == hasta:
+        extra, resumen = terminadas_con_pendientes(filas, desde)
+        ya = {(r[IDX["CAMPANA"]] or "").strip() for r in activas}
+        extra = [r for r in extra if (r[IDX["CAMPANA"]] or "").strip() not in ya]
+        if extra:
+            activas = activas + extra
+            for camp, (ter, n) in resumen.items():
+                if camp not in ya:
+                    print(f"[PENDIENTES] '{camp}' terminó el {ter.strftime('%d/%m/%Y')} "
+                          f"pero tiene {n} sala(s) pendiente(s) → se sigue informando "
+                          f"(hasta {DIAS_GRACIA_PENDIENTES} días después del término).")
 
     grupos = agrupar_por_campana(activas)
     print(f"Campañas encontradas ({len(grupos)}): "
