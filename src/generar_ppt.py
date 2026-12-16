@@ -97,65 +97,61 @@ def _normalizar_imagen(blob):
         return None
 
 
-def _buscar_template_id_por_cliente(drive, cliente):
+def _buscar_template_por_nombre(drive, nombre_buscado):
     """
-    Busca un template específico del cliente. Nombre esperado:
-    "Template_Reporte_{Cliente}" (ej. "Template_Reporte_Softys").
+    Busca un template por nombre exacto. Devuelve su ID o None.
+    1. Dentro de la carpeta de templates.
+    2. Si no aparece, en todo el Drive accesible (por si la carpeta no está
+       compartida con la cuenta de servicio).
+    """
+    nombre_q = nombre_buscado.replace("'", "\\'")
+    print(f"  [TEMPLATE] Buscando '{nombre_buscado}'...")
+    consultas = [
+        ("carpeta", f"name = '{nombre_q}' and '{CARPETA_TEMPLATES_ID}' in parents and trashed = false"),
+        ("global", f"name = '{nombre_q}' and trashed = false"),
+    ]
+    for donde, q in consultas:
+        try:
+            resp = drive.files().list(
+                q=q,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            ).execute(num_retries=REINTENTOS_DRIVE)
+            archivos = resp.get("files", [])
+            if archivos:
+                print(f"  [TEMPLATE] ✓ Encontrado ({donde}): '{archivos[0]['name']}' ({archivos[0]['id']})")
+                return archivos[0]["id"]
+        except Exception as e:
+            print(f"  [TEMPLATE] Error buscando ({donde}): {e}")
+    return None
 
-    Estrategia (en orden):
-    1. Buscar por nombre DENTRO de la carpeta de templates.
-    2. Si no aparece, buscar por nombre en TODO el Drive accesible (fallback,
-       por si la carpeta no está compartida con la cuenta de servicio).
-    3. Si tampoco, usar el genérico TEMPLATE_PPT_ID (Sell Out).
+
+def _buscar_template_id_por_cliente(drive, cliente, marca=None):
+    """
+    Elige el template del PPT. Orden de búsqueda:
+    1. "Template_Reporte_{Cliente}_{Marca}"  (ej. "Template_Reporte_Unilever_Axe")
+       → permite un diseño propio por marca sin afectar al resto del cliente.
+    2. "Template_Reporte_{Cliente}"          (ej. "Template_Reporte_Softys")
+    3. El genérico TEMPLATE_PPT_ID (Sell Out).
     """
     cliente_limpio = (cliente or "").strip()
     if not cliente_limpio:
         print("  [TEMPLATE] Cliente vacío → uso genérico (Sell Out)")
         return TEMPLATE_PPT_ID
 
-    nombre_buscado = f"{PREFIJO_TEMPLATE}{cliente_limpio}"
-    nombre_q = nombre_buscado.replace("'", "\\'")
-    print(f"  [TEMPLATE] Buscando '{nombre_buscado}'...")
+    marca_limpia = (marca or "").strip()
+    candidatos = []
+    if marca_limpia:
+        candidatos.append(f"{PREFIJO_TEMPLATE}{cliente_limpio}_{marca_limpia}")
+    candidatos.append(f"{PREFIJO_TEMPLATE}{cliente_limpio}")
 
-    # --- Intento 1: dentro de la carpeta de templates ---
-    try:
-        q = (
-            f"name = '{nombre_q}' and '{CARPETA_TEMPLATES_ID}' in parents "
-            f"and trashed = false"
-        )
-        resp = drive.files().list(
-            q=q,
-            fields="files(id, name)",
-            supportsAllDrives=True,
-            includeItemsFromAllDrives=True,
-        ).execute(num_retries=REINTENTOS_DRIVE)
-        archivos = resp.get("files", [])
-        if archivos:
-            print(f"  [TEMPLATE] ✓ Encontrado en carpeta: '{archivos[0]['name']}' ({archivos[0]['id']})")
-            return archivos[0]["id"]
-        else:
-            print(f"  [TEMPLATE] No está en la carpeta. Intento búsqueda global...")
-    except Exception as e:
-        print(f"  [TEMPLATE] Error buscando en carpeta: {e}. Intento búsqueda global...")
+    for nombre in candidatos:
+        template_id = _buscar_template_por_nombre(drive, nombre)
+        if template_id:
+            return template_id
 
-    # --- Intento 2: búsqueda global por nombre (sin restricción de carpeta) ---
-    try:
-        q2 = f"name = '{nombre_q}' and trashed = false"
-        resp2 = drive.files().list(
-            q=q2,
-            fields="files(id, name, parents)",
-            supportsAllDrives=True,
-            includeItemsFromAllDrives=True,
-        ).execute(num_retries=REINTENTOS_DRIVE)
-        archivos2 = resp2.get("files", [])
-        if archivos2:
-            print(f"  [TEMPLATE] ✓ Encontrado (global): '{archivos2[0]['name']}' ({archivos2[0]['id']})")
-            return archivos2[0]["id"]
-    except Exception as e:
-        print(f"  [TEMPLATE] Error en búsqueda global: {e}")
-
-    # --- Fallback: genérico ---
-    print(f"  [TEMPLATE] ✗ No se encontró '{nombre_buscado}'. Uso genérico (Sell Out).")
+    print(f"  [TEMPLATE] ✗ No se encontró {' ni '.join(candidatos)}. Uso genérico (Sell Out).")
     return TEMPLATE_PPT_ID
 
 
@@ -366,7 +362,8 @@ def generar_ppt(campana, filas, hoy):
     """
     drive = get_drive()
     cliente = str(filas[0][IDX["CLIENTE"]] or "")
-    template_id = _buscar_template_id_por_cliente(drive, cliente)
+    marca = str(filas[0][IDX["MARCA"]] or "") if "MARCA" in IDX else ""
+    template_id = _buscar_template_id_por_cliente(drive, cliente, marca)
     template_buf = _descargar_template_como_pptx(template_id)
     pres = Presentation(template_buf)
 
@@ -398,6 +395,12 @@ def generar_ppt(campana, filas, hoy):
 
     # Slide template de sala (la segunda en el template)
     template_sala = pres.slides[1]
+
+    # Láminas de cierre del template (ej. "Muchas gracias"): todo lo que viene
+    # después de la lámina de sala. Se guardan para moverlas al final, después
+    # de las láminas de sala duplicadas.
+    sld_id_lst = pres.slides._sldIdLst
+    laminas_cierre = list(sld_id_lst)[2:]
 
     # Lista de slides ya creadas para sala (la primera reutiliza template_sala)
     slides_de_sala = [template_sala]
@@ -517,6 +520,11 @@ def generar_ppt(campana, filas, hoy):
                 print(f"      [ERROR] foto {i+1}: {e}")
 
     # Guardar a bytes
+    # Mover las láminas de cierre al final de la presentación
+    for el in laminas_cierre:
+        sld_id_lst.remove(el)
+        sld_id_lst.append(el)
+
     buf = BytesIO()
     pres.save(buf)
     buf.seek(0)
